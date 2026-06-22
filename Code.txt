@@ -1,0 +1,910 @@
+import pandas as pd
+# import glob
+
+# path = r"C:\Desktop\AIML\Major_Project\GeneratedLabelledFlows\TrafficLabelling\*.csv"
+
+# files = glob.glob(path)
+
+# dfs = []
+
+# for f in files:
+#     print("Loading:", f)
+#     df = pd.read_csv(f, encoding='latin1', low_memory=False)
+#     dfs.append(df)
+
+# merged = pd.concat(dfs, ignore_index=True)
+
+# print("Final shape:", merged.shape)
+
+# merged.columns = merged.columns.str.strip()
+# print(merged["Label"].value_counts())
+
+# df_balanced = (
+#     merged.groupby("Label", group_keys=False)
+#     .apply(lambda x: x.sample(min(len(x), 10000), random_state=42))
+#     .reset_index(drop=True)
+# )
+
+# print(df_balanced["Label"].value_counts())
+
+# df_balanced.to_csv(
+#     r"C:\Desktop\AIML\Major_Project\cicids2017_balanced.csv",
+#     index=False
+# )
+
+df_balanced = pd.read_csv("C:\\Desktop\\AIML\\Major_Project\\cicids2017_balanced.csv")
+df = df_balanced.copy()
+
+drop_cols = [
+    "Flow ID",
+    "Source IP",
+    "Destination IP",
+    "Timestamp"
+]
+
+df = df.drop(columns=drop_cols, errors="ignore")
+
+import numpy as np
+
+df = df.replace([np.inf, -np.inf], np.nan)
+df = df.dropna()
+
+df["Binary_Label"] = (df["Label"] != "BENIGN").astype(int)
+
+print(df["Binary_Label"].value_counts())
+
+min_count = df["Binary_Label"].value_counts().min()
+
+df_binary = df.groupby("Binary_Label").sample(min_count, random_state=42)
+
+print(df_binary["Binary_Label"].value_counts())
+
+Binary_Label
+1    69266
+0     9999
+Name: count, dtype: int64
+Binary_Label
+0    9999
+1    9999
+Name: count, dtype: int64
+
+X_binary = df_binary.drop(["Label", "Binary_Label"], axis=1)
+y_binary = df_binary["Binary_Label"]
+y_multi  = df["Label"]
+
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import train_test_split
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X_binary, y_binary, test_size=0.2, random_state=42
+)
+
+# attack_detector = RandomForestClassifier(
+#     n_estimators=100,
+#     n_jobs=-1
+# )
+
+# attack_detector.fit(X_train, y_train)
+
+attack_rows = df[df["Binary_Label"] == 1]
+
+X_attack = attack_rows.drop(["Label", "Binary_Label"], axis=1)
+y_attack = attack_rows["Label"]
+
+# attack_classifier = RandomForestClassifier(
+#     n_estimators=100,
+#     n_jobs=-1
+# )
+
+# attack_classifier.fit(X_attack, y_attack)
+
+import joblib
+
+# Load models
+attack_detector = joblib.load("models/attack_detector.pkl")
+attack_classifier = joblib.load("models/attack_classifier.pkl")
+anomaly_model = joblib.load("models/anomaly_model.pkl")
+
+# Load feature order
+feature_columns = joblib.load("models/feature_columns.pkl")
+
+print("✅ Models loaded successfully!")
+
+def analyze_log(row):
+    row_df = row.to_frame().T
+    
+    attack = attack_detector.predict(row_df)[0]
+    
+    if attack == 0:
+        print("Status : Normal")
+        return
+    
+    attack_type = attack_classifier.predict(row_df)[0]
+    
+    print("Status      : Attack")
+    print("Attack Type :", attack_type)
+
+print("Normal sample:")
+analyze_log(df[df["Binary_Label"]==0].iloc[0].drop(["Label","Binary_Label"]))
+
+print("\nAttack sample:")
+analyze_log(df[df["Binary_Label"]==1].iloc[6634].drop(["Label","Binary_Label"]))
+
+print("\nAttack sample:")
+analyze_log(df[df["Binary_Label"]==1].iloc[0].drop(["Label","Binary_Label"]))
+
+Normal sample:
+Status : Normal
+
+Attack sample:
+Status      : Attack
+Attack Type : DDoS
+
+Attack sample:
+Status      : Attack
+Attack Type : Bot
+
+from sklearn.ensemble import IsolationForest
+
+# Features only (no labels)
+X_iforest = df.drop(["Label", "Binary_Label"], axis=1)
+
+# anomaly_model = IsolationForest(
+#     n_estimators=100,
+#     contamination=0.1,   # % of anomalies expected
+#     random_state=42
+# )
+
+# anomaly_model.fit(X_iforest)
+
+preds = anomaly_model.predict(X_iforest)
+
+# convert to readable
+preds = [1 if x == -1 else 0 for x in preds]
+
+print("Anomalies detected:", sum(preds))
+
+Anomalies detected: 7926
+
+def intelligent_analyze(row):
+    row_df = row.to_frame().T
+    
+    # Step 1: anomaly detection
+    anomaly = anomaly_model.predict(row_df)[0]
+    
+    if anomaly == -1:
+        print("\n⚠ ALERT: Suspicious / Unknown Attack Detected")
+        print("Status      : Anomalous Traffic")
+        print("Attack Type : Unknown")
+        print("Severity    : High")
+        return
+    
+    # Step 2: known attack detection
+    attack = attack_detector.predict(row_df)[0]
+    
+    if attack == 0:
+        print("\nStatus : Normal")
+        return
+    
+    # Step 3: classify attack
+    attack_type = attack_classifier.predict(row_df)[0]
+    
+    print("\nStatus      : Attack")
+    print("Attack Type :", attack_type)
+
+normal = df[df["Binary_Label"] == 0].iloc[0]
+intelligent_analyze(normal.drop(["Label","Binary_Label"]))
+
+
+Status : Normal
+
+attack = df[df["Binary_Label"] == 1].iloc[0]
+intelligent_analyze(attack.drop(["Label","Binary_Label"]))
+
+Status      : Attack
+Attack Type : Bot
+
+sample = X_iforest.iloc[0].copy()
+sample += np.random.normal(0, 1000, size=sample.shape)
+
+intelligent_analyze(sample)
+
+
+⚠ ALERT: Suspicious / Unknown Attack Detected
+Status      : Anomalous Traffic
+Attack Type : Unknown
+Severity    : High
+
+attack_knowledge = {
+
+    "DoS": {
+        "severity": "High",
+        "description": "Denial of Service attack flooding system resources",
+        "impact": "Service unavailability",
+        "solutions": [
+            "Enable rate limiting",
+            "Block IPs",
+            "Use load balancer"
+        ]
+    },
+
+    "BruteForce": {
+        "severity": "High",
+        "description": "Repeated login attempts to guess credentials",
+        "impact": "Account compromise",
+        "solutions": [
+            "Enable account lockout",
+            "Use strong passwords",
+            "Enable 2FA"
+        ]
+    },
+
+    "WebAttack": {
+        "severity": "High",
+        "description": "Application-level attacks like XSS or SQL Injection",
+        "impact": "Data breach",
+        "solutions": [
+            "Sanitize inputs",
+            "Use WAF",
+            "Validate user input"
+        ]
+    },
+
+    "PortScan": {
+        "severity": "Medium",
+        "description": "Scanning ports to detect vulnerabilities",
+        "impact": "Information gathering",
+        "solutions": [
+            "Close unused ports",
+            "Use firewall",
+            "Monitor traffic"
+        ]
+    },
+
+    "Bot": {
+        "severity": "High",
+        "description": "Compromised system performing malicious tasks",
+        "impact": "Network abuse",
+        "solutions": [
+            "Isolate infected system",
+            "Scan for malware",
+            "Update security patches"
+        ]
+    },
+
+    "Critical": {
+        "severity": "Critical",
+        "description": "Advanced or rare attack",
+        "impact": "Severe system compromise",
+        "solutions": [
+            "Immediate isolation",
+            "Full system audit",
+            "Apply emergency patches"
+        ]
+    }
+}
+
+def map_attack_category(attack_type):
+    
+    if "DoS" in attack_type or "DDoS" in attack_type:
+        return "DoS"
+    
+    elif "Patator" in attack_type:
+        return "BruteForce"
+    
+    elif "Web Attack" in attack_type:
+        return "WebAttack"
+    
+    elif "PortScan" in attack_type:
+        return "PortScan"
+    
+    elif "Bot" in attack_type:
+        return "Bot"
+    
+    else:
+        return "Critical"
+
+sample = X_test.iloc[345]   # pick any row
+
+row_df = sample.to_frame().T
+
+attack_type = attack_classifier.predict(row_df)[0]
+
+category = map_attack_category(attack_type)
+info = attack_knowledge.get(category, {})
+
+print("Attack Type:", attack_type)
+print("Category:", category)
+print("Info:", info)
+
+Attack Type: FTP-Patator
+Category: BruteForce
+Info: {'severity': 'High', 'description': 'Repeated login attempts to guess credentials', 'impact': 'Account compromise', 'solutions': ['Enable account lockout', 'Use strong passwords', 'Enable 2FA']}
+
+from openai import OpenAI
+
+client = OpenAI(
+    base_url='http://localhost:11434/v1',
+    api_key='ollama'
+)
+
+model = "llama3.2"
+
+def get_llm_recommendation(attack_type, severity, solutions):
+
+    prompt = f"""
+You are a cybersecurity SOC analyst.
+
+Give a SHORT and PRACTICAL response.
+
+Rules:
+- Max 5 bullet points
+- No paragraphs
+- No storytelling
+- No timelines
+- Keep it concise and actionable
+
+Attack Type: {attack_type}
+Severity: {severity}
+
+Base Actions:
+{', '.join(solutions)}
+
+Return format:
+
+- Action 1
+- Action 2
+- Action 3
+"""
+
+    response = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.3   # 🔥 IMPORTANT (reduces randomness)
+    )
+
+    return response.choices[0].message.content
+
+from datetime import datetime
+
+def generate_report(row):
+    row_df = row.to_frame().T
+    
+    print("\n=========== CYBERSECURITY INCIDENT REPORT ===========")
+    print("Timestamp        :", datetime.now())
+    
+    attack = attack_detector.predict(row_df)[0]
+    anomaly = anomaly_model.predict(row_df)[0]
+    
+    # ------------------ CASE 1: NORMAL ------------------
+    if attack == 0 and anomaly == 1:
+        print("Traffic Status   : Normal")
+        print("Risk Level       : Low")
+        
+        try:
+            llm_text = get_llm_recommendation(
+                "Normal Traffic",
+                "Low",
+                ["No action needed"]
+            )
+            print("\n📌 Explanation (LLM):")
+            print(llm_text)
+        except:
+            print("\nSystem operating normally. No threats detected.")
+        
+        print("====================================================")
+        return
+    
+    
+    # ------------------ CASE 2: KNOWN ATTACK ------------------
+    if attack == 1 and anomaly == 1:
+        attack_type = attack_classifier.predict(row_df)[0]
+        
+        category = map_attack_category(attack_type)
+        info = attack_knowledge.get(category, {})
+        
+        print("Traffic Status   : Attack Detected")
+        print("Attack Type      :", attack_type)
+        print("Severity Level   :", info.get("severity", "Unknown"))
+        
+        print("\n📌 Description:")
+        print(info.get("description", "N/A"))
+        
+        try:
+            llm_text = get_llm_recommendation(
+                attack_type,
+                info.get("severity", "Unknown"),
+                info.get("solutions", [])
+            )
+            
+            print("\n🛡 Recommended Actions (LLM):")
+            print(llm_text)
+            
+        except:
+            print("\n🛡 Recommended Actions:")
+            for i, rec in enumerate(info.get("solutions", []), 1):
+                print(f"{i}. {rec}")
+        
+        print("\n⚠ Impact:")
+        print(info.get("impact", "N/A"))
+        
+        print("====================================================")
+        return
+    
+    
+    # ------------------ CASE 3: UNKNOWN ATTACK ------------------
+    if anomaly == -1:
+        print("Traffic Status   : Suspicious / Unknown Attack")
+        print("Severity Level   : High")
+        
+        try:
+            llm_text = get_llm_recommendation(
+                "Unknown Attack",
+                "High",
+                [
+                    "Monitor traffic",
+                    "Deep packet inspection",
+                    "Isolate systems",
+                    "Check logs"
+                ]
+            )
+            
+            print("\n🧠 Intelligent Response (LLM):")
+            print(llm_text)
+            
+        except:
+            print("\n🛡 Recommended Actions:")
+            print("1. Monitor traffic closely")
+            print("2. Perform deep packet inspection")
+            print("3. Isolate affected systems")
+            print("4. Check logs")
+        
+        print("\n⚠ Impact:")
+        print("Potential zero-day or unknown attack")
+        
+        print("====================================================")
+
+# print(get_llm_recommendation(
+#     "DDoS",
+#     "High",
+#     ["Block IP", "Enable rate limiting"]
+# ))
+
+generate_report(df[df["Binary_Label"]==0].iloc[0].drop(["Label","Binary_Label"]))
+
+
+=========== CYBERSECURITY INCIDENT REPORT ===========
+Timestamp        : 2026-04-13 17:38:42.444901
+Traffic Status   : Normal
+Risk Level       : Low
+
+📌 Explanation (LLM):
+**Assessment Report: Normal Traffic**
+
+**Attack Type:** Normal Traffic
+**Severity:** Low
+
+**Recommendations:**
+
+Based on our analysis, the detected traffic pattern is consistent with normal network activity. No immediate action is required to mitigate the threat.
+
+However, to ensure proactive monitoring and incident response readiness, we recommend the following:
+
+1. **Continue Monitoring**: Maintain regular monitoring of network traffic patterns to detect any anomalies or potential security breaches.
+2. **Log Analysis**: Review logs from relevant systems (e.g., firewall, intrusion detection) to confirm that the detected traffic is consistent with expected normal activity.
+3. **Security Awareness Training**: Schedule a training session for end-users on safe internet browsing habits and phishing awareness to minimize the risk of accidental clicking on malicious links or opening suspicious attachments.
+4. **Update Security Controls**: Regularly review and update security controls, such as firewalls and intrusion detection systems, to ensure they are configured correctly and up-to-date with the latest threat intelligence.
+
+**Next Steps:**
+
+Schedule a follow-up review with the incident response team in 30 days to reassess network traffic patterns and confirm that no new anomalies have been detected.
+====================================================
+
+import numpy as np
+
+idx = np.where(anomaly_model.predict(X_iforest)==-1)[0][0]
+
+generate_report(X_iforest.iloc[idx])
+
+
+=========== CYBERSECURITY INCIDENT REPORT ===========
+Timestamp        : 2026-04-13 17:49:48.691725
+Traffic Status   : Suspicious / Unknown Attack
+Severity Level   : High
+
+🧠 Intelligent Response (LLM):
+- Monitor traffic for unusual patterns or anomalies
+- Perform deep packet inspection to identify potential malware
+- Isolate affected systems immediately to prevent further damage
+- Review system logs for suspicious activity
+- Run a full system scan with up-to-date antivirus software
+
+⚠ Impact:
+Potential zero-day or unknown attack
+====================================================
+
+# import joblib
+# import os
+
+# # create folder
+# os.makedirs("models", exist_ok=True)
+
+# # Save models
+# joblib.dump(attack_detector, "models/attack_detector.pkl")
+# joblib.dump(attack_classifier, "models/attack_classifier.pkl")
+# joblib.dump(anomaly_model, "models/anomaly_model.pkl")
+
+# # Save feature columns (IMPORTANT)
+# joblib.dump(X_binary.columns.tolist(), "models/feature_columns.pkl")
+
+# print("✅ All models saved successfully!")
+
+def preprocess_input(row_dict):
+    import pandas as pd
+    
+    df = pd.DataFrame([row_dict])
+    
+    # ensure same columns
+    df = df.reindex(columns=feature_columns, fill_value=0)
+    
+    return df
+
+import pandas as pd
+from collections import Counter
+
+def analyze_logs_batch(df_input):
+    
+    # Ensure correct feature format
+    df = df_input.copy()
+    df = df.reindex(columns=feature_columns, fill_value=0)
+    
+    results = []
+    
+    for idx, row in df.iterrows():
+        row_df = row.to_frame().T
+        
+        attack = attack_detector.predict(row_df)[0]
+        anomaly = anomaly_model.predict(row_df)[0]
+        
+        # Default values
+        status = "Normal"
+        attack_type = "None"
+        severity = "Low"
+        
+        # -------- Case 1: Unknown Attack --------
+        if anomaly == -1:
+            status = "Anomalous"
+            attack_type = "Unknown"
+            severity = "High"
+        
+        # -------- Case 2: Known Attack --------
+        elif attack == 1:
+            attack_type = attack_classifier.predict(row_df)[0]
+            category = map_attack_category(attack_type)
+            info = attack_knowledge.get(category, {})
+            
+            status = "Attack"
+            severity = info.get("severity", "Unknown")
+        
+        # -------- Case 3: Normal --------
+        else:
+            status = "Normal"
+            severity = "Low"
+        
+        results.append({
+            "Log_ID": idx,
+            "Status": status,
+            "Attack_Type": attack_type,
+            "Severity": severity
+        })
+    
+    results_df = pd.DataFrame(results)
+    
+    return results_df
+
+def generate_summary(results_df):
+    
+    total = len(results_df)
+    
+    severity_counts = results_df["Severity"].value_counts().to_dict()
+    attack_counts = results_df["Attack_Type"].value_counts().to_dict()
+    
+    summary = {
+        "Total Logs": total,
+        "Severity Distribution": severity_counts,
+        "Attack Distribution": attack_counts
+    }
+    
+    return summary
+
+def get_batch_recommendation(summary):
+    
+    prompt = f"""
+You are a cybersecurity expert.
+
+Here is the analysis summary:
+Total Logs: {summary['Total Logs']}
+Severity Distribution: {summary['Severity Distribution']}
+Attack Distribution: {summary['Attack Distribution']}
+
+Provide a concise and practical overall action plan to mitigate risks.
+"""
+    
+    response = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.7
+    )
+    
+    return response.choices[0].message.content
+
+def process_user_logs(df_input):
+    
+    print("\n📊 Processing logs...\n")
+    
+    # Step 1: Per-log analysis
+    results_df = analyze_logs_batch(df_input)
+    
+    print("🔍 Log-wise Analysis:")
+    print(results_df)
+    
+    # Step 2: Summary
+    summary = generate_summary(results_df)
+    
+    print("\n📈 Summary Report:")
+    print("Total Logs:", summary["Total Logs"])
+    print("Severity Distribution:", summary["Severity Distribution"])
+    print("Attack Distribution:", summary["Attack Distribution"])
+    
+    # Step 3: LLM Recommendation
+    try:
+        llm_text = get_batch_recommendation(summary)
+        print("\n🧠 Final Recommendation (LLM):")
+        print(llm_text)
+    except:
+        print("\n⚠ LLM not available. Showing basic guidance.")
+    
+    return results_df, summary
+
+# Take 5 random rows as test logs
+df_test = df.sample(5, random_state=42)
+
+# Drop labels (simulate real user input)
+df_test = df_test.drop(["Label", "Binary_Label"], axis=1)
+
+print(df_test.head())
+
+       Source Port  Destination Port  Protocol  Flow Duration  \
+55283      53902.0              21.0       6.0            3.0   
+76061      46814.0              22.0       6.0           78.0   
+71284      49274.0              22.0       6.0           82.0   
+49579      33274.0              80.0       6.0      3003518.0   
+29841      39608.0              80.0       6.0      5006311.0   
+
+       Total Fwd Packets  Total Backward Packets  Total Length of Fwd Packets  \
+55283                2.0                     0.0                         14.0   
+76061                1.0                     1.0                          0.0   
+71284                1.0                     1.0                          0.0   
+49579                3.0                     0.0                          0.0   
+29841                8.0                     6.0                        358.0   
+
+       Total Length of Bwd Packets  Fwd Packet Length Max  \
+55283                          0.0                   14.0   
+76061                          0.0                    0.0   
+71284                          0.0                    0.0   
+49579                          0.0                    0.0   
+29841                      11632.0                  358.0   
+
+       Fwd Packet Length Min  ...  act_data_pkt_fwd  min_seg_size_forward  \
+55283                    0.0  ...               0.0                  32.0   
+76061                    0.0  ...               0.0                  32.0   
+71284                    0.0  ...               0.0                  32.0   
+...
+49579       0.0       0.0  
+29841       0.0       0.0  
+
+[5 rows x 80 columns]
+Output is truncated. View as a scrollable element or open in a text editor. Adjust cell output settings...
+
+results, summary = process_user_logs(df_test)
+
+
+📊 Processing logs...
+
+🔍 Log-wise Analysis:
+   Log_ID  Status    Attack_Type Severity
+0   55283  Attack    FTP-Patator     High
+1   76061  Attack    SSH-Patator     High
+2   71284  Attack    SSH-Patator     High
+3   49579  Attack  DoS slowloris     High
+4   29841  Attack  DoS GoldenEye     High
+
+📈 Summary Report:
+Total Logs: 5
+Severity Distribution: {'High': 5}
+Attack Distribution: {'SSH-Patator': 2, 'FTP-Patator': 1, 'DoS slowloris': 1, 'DoS GoldenEye': 1}
+
+🧠 Final Recommendation (LLM):
+Based on the analysis summary, here's a concise and practical overall action plan to mitigate risks:
+
+**Immediate Actions (Within 24 hours)**
+
+1. **Prioritize High-Severity Logs**: Investigate and verify all high-severity logs immediately, as they pose the most significant threat.
+2. **Isolate Affected Systems**: Isolate the systems affected by the SSH-Patator and FTP-Patator attacks to prevent further exploitation.
+3. **Disable FTP Services**: Immediately disable FTP services to prevent further attacks from FTP-Patator.
+...
+1. **Monitor System Logs Continuously**: Continuously monitor system logs for any signs of unusual activity or potential threats.
+2. **Implement Incident Response Plan**: Develop and implement an incident response plan to quickly respond to security incidents and minimize downtime.
+
+By following this action plan, you can effectively mitigate the risks identified in the analysis summary and prevent future attacks from compromising your systems.
+Output is truncated. View as a scrollable element or open in a text editor. Adjust cell output settings...
+
+import gradio as gr
+import pandas as pd
+import json
+
+# IMPORTANT FEATURES (you can tweak later)
+important_features = [
+    "Destination Port",
+    "Flow Duration",
+    "Total Fwd Packets",
+    "Total Backward Packets",
+    "Total Length of Fwd Packets",
+    "Total Length of Bwd Packets",
+    "Flow Bytes/s",
+    "Flow Packets/s"
+]
+
+def single_log_form_ui(*inputs):
+    try:
+        row_dict = dict(zip(important_features, inputs))
+        row_df = preprocess_input(row_dict)
+
+        attack = attack_detector.predict(row_df)[0]
+        anomaly = anomaly_model.predict(row_df)[0]
+
+        # -------- UNKNOWN --------
+        if anomaly == -1:
+            llm_text = get_llm_recommendation(
+                "Unknown Attack",
+                "High",
+                ["Monitor traffic", "Isolate system", "Deep inspection"]
+            )
+
+            return f"""
+            ## 🚨 Suspicious Activity Detected
+            
+            **Status:** Anomalous Traffic  
+            **Severity:** High  
+            
+            ### 🧠 AI Recommendation:
+            {llm_text}
+            """
+
+        # -------- NORMAL --------
+        if attack == 0:
+            llm_text = get_llm_recommendation(
+                "Normal Traffic",
+                "Low",
+                ["No action needed"]
+            )
+
+            return f"""
+            ## ✅ Normal Traffic
+            
+            **Status:** Normal  
+            **Severity:** Low  
+            
+            ---
+            ### 🧠 Recommended Actions
+            {llm_text}
+            """
+
+        # -------- ATTACK --------
+        attack_type = attack_classifier.predict(row_df)[0]
+        category = map_attack_category(attack_type)
+        info = attack_knowledge.get(category, {})
+
+        llm_text = get_llm_recommendation(
+            attack_type,
+            info.get("severity", "Unknown"),
+            info.get("solutions", [])
+        )
+
+        return f"""
+        ## ⚠️ Attack Detected
+        
+        **Attack Type:** {attack_type}  
+        **Severity:** {info.get("severity", "Unknown")}  
+        
+        ### 📌 Description:
+        {info.get("description", "N/A")}
+        
+        ### ⚠️ Impact:
+        {info.get("impact", "N/A")}
+        
+        ### 🛡 Recommended Actions:
+        {llm_text}
+        """
+
+    except Exception as e:
+        return f"❌ Error: {str(e)}"
+
+
+# ---------------- BATCH UI ----------------
+def batch_log_ui(file):
+    try:
+        df_input = pd.read_csv(file.name)
+
+        results_df, summary = process_user_logs(df_input)
+
+        try:
+            llm_text = get_batch_recommendation(summary)
+        except:
+            llm_text = "LLM not available."
+
+        return results_df, str(summary), llm_text
+
+    except Exception as e:
+        return None, f"Error: {str(e)}", ""
+
+
+# ---------------- DEMO EXAMPLE ----------------
+def load_sample():
+    sample = X_binary.iloc[0].to_dict()
+    return json.dumps(sample, indent=2)
+
+
+# ---------------- UI DESIGN ----------------
+with gr.Blocks(title="AI Security Analyst Assistant") as demo:
+
+    gr.Markdown("# 🧠 AI Security Analyst Assistant")
+    gr.Markdown("Analyze logs, detect attacks, and generate intelligent reports.")
+
+    with gr.Tab("🔍 Single Log Analysis"):
+
+        gr.Markdown("### Enter Key Network Features")
+    
+        inputs = []
+        for feature in important_features:
+            inp = gr.Number(label=feature, value=0)
+            inputs.append(inp)
+    
+        analyze_btn = gr.Button("Analyze Log")
+    
+        output_text = gr.Markdown(label="Analysis Report")
+    
+        analyze_btn.click(
+            single_log_form_ui,
+            inputs=inputs,
+            outputs=output_text
+        )
+        def load_sample_form():
+            sample = X_binary.iloc[0]
+            return [sample.get(f, 0) for f in important_features]
+
+        sample_btn = gr.Button("Load Sample")
+        
+        sample_btn.click(
+            load_sample_form,
+            outputs=inputs
+        )
+
+    with gr.Tab("📂 Batch Log Analysis"):
+        file_input = gr.File(label="Upload CSV Log File")
+
+        results_table = gr.Dataframe(label="Log-wise Results")
+        summary_box = gr.Textbox(label="Summary Report")
+        recommendation_box = gr.Textbox(label="Final Recommendation (LLM)")
+
+        batch_btn = gr.Button("Analyze Batch")
+
+        batch_btn.click(
+            batch_log_ui,
+            inputs=file_input,
+            outputs=[results_table, summary_box, recommendation_box]
+        )
+
+# Launch app
+demo.launch()
+
